@@ -1,0 +1,902 @@
+openapi: 3.0.3
+info:
+  title: Gym Billing API
+  version: 1.0.0
+  description: |
+    Subscription billing for fitness clubs: plans, members, subscriptions and invoices.
+
+    **Authentication.** Every endpoint except the gateway webhook needs a club API token:
+    `Authorization: Bearer <token>`. A token belongs to one club and only ever sees that
+    club's data; another club's record is answered with `404`.
+
+    **Money.** All amounts are integers in minor units (cents, kuruş) with an ISO 4217
+    currency code. There are no decimal amounts anywhere in the API.
+
+    **Errors.** Every error has the same shape, see the `Error` schema.
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Local Docker Compose stack
+tags:
+  - name: Club
+  - name: Plans
+  - name: Members
+  - name: Subscriptions
+  - name: Invoices
+  - name: Webhooks
+security:
+  - bearerAuth: []
+
+paths:
+  /club:
+    get:
+      tags: [Club]
+      summary: The club the token belongs to
+      operationId: showClub
+      responses:
+        '200':
+          description: The club
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Club' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /plans:
+    get:
+      tags: [Plans]
+      summary: List plans
+      operationId: listPlans
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/perPage'
+        - name: active
+          in: query
+          description: Only active (`1`) or only archived (`0`) plans
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: A page of plans
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Paginated'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Plan' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+    post:
+      tags: [Plans]
+      summary: Create a plan
+      operationId: createPlan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, price_amount, billing_interval]
+              properties:
+                name: { type: string, maxLength: 120, example: Premium Monthly }
+                price_amount:
+                  type: integer
+                  minimum: 0
+                  description: Net price per interval in minor units
+                  example: 4900
+                currency:
+                  allOf: [{ $ref: '#/components/schemas/Currency' }]
+                  description: Defaults to the club's currency
+                billing_interval: { $ref: '#/components/schemas/BillingInterval' }
+                trial_days: { type: integer, minimum: 0, maximum: 365, default: 0 }
+      responses:
+        '201':
+          description: The new plan
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Plan' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /plans/{plan}:
+    parameters:
+      - $ref: '#/components/parameters/planId'
+    get:
+      tags: [Plans]
+      summary: Show a plan
+      operationId: showPlan
+      responses:
+        '200':
+          description: The plan
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Plan' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Plans]
+      summary: Update a plan
+      description: |
+        A new price applies from the next invoice on. Currency and billing interval
+        cannot be changed; create a new plan instead.
+      operationId: updatePlan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 120 }
+                price_amount: { type: integer, minimum: 0 }
+                trial_days: { type: integer, minimum: 0, maximum: 365 }
+                is_active: { type: boolean }
+      responses:
+        '200':
+          description: The updated plan
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Plan' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    delete:
+      tags: [Plans]
+      summary: Archive a plan
+      description: Plans are never deleted, because invoices refer to them. An archived plan cannot be subscribed to.
+      operationId: archivePlan
+      responses:
+        '204': { description: Archived }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /members:
+    get:
+      tags: [Members]
+      summary: List members
+      operationId: listMembers
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/perPage'
+        - name: email
+          in: query
+          description: Exact e-mail address
+          schema: { type: string, format: email }
+      responses:
+        '200':
+          description: A page of members
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Paginated'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Member' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+    post:
+      tags: [Members]
+      summary: Create a member
+      operationId: createMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/MemberInput'
+                - required: [first_name, last_name, email]
+      responses:
+        '201':
+          description: The new member
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Member' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /members/{member}:
+    parameters:
+      - $ref: '#/components/parameters/memberId'
+    get:
+      tags: [Members]
+      summary: Show a member
+      operationId: showMember
+      responses:
+        '200':
+          description: The member
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Member' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Members]
+      summary: Update a member
+      operationId: updateMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MemberInput' }
+      responses:
+        '200':
+          description: The updated member
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Member' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    delete:
+      tags: [Members]
+      summary: Delete a member
+      description: Only possible while the member has no subscriptions; billing history is kept.
+      operationId: deleteMember
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /subscriptions:
+    get:
+      tags: [Subscriptions]
+      summary: List subscriptions
+      operationId: listSubscriptions
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/perPage'
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/SubscriptionStatus' }
+        - name: member_id
+          in: query
+          schema: { type: integer }
+      responses:
+        '200':
+          description: A page of subscriptions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Paginated'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Subscription' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+    post:
+      tags: [Subscriptions]
+      summary: Start a subscription
+      description: |
+        Without trial days the first period is invoiced and charged immediately.
+        With trial days the subscription starts as `trialing` and is first invoiced
+        by the billing run on the day the trial ends.
+      operationId: createSubscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [member_id, plan_id]
+              properties:
+                member_id: { type: integer }
+                plan_id: { type: integer }
+                starts_on:
+                  type: string
+                  format: date
+                  description: Today or later. Defaults to today.
+      responses:
+        '201':
+          description: The new subscription
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Subscription' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /subscriptions/{subscription}:
+    parameters:
+      - $ref: '#/components/parameters/subscriptionId'
+    get:
+      tags: [Subscriptions]
+      summary: Show a subscription
+      operationId: showSubscription
+      responses:
+        '200':
+          description: The subscription with its plan and member
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Subscription' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /subscriptions/{subscription}/change-plan:
+    parameters:
+      - $ref: '#/components/parameters/subscriptionId'
+    post:
+      tags: [Subscriptions]
+      summary: Change plan with proration
+      description: |
+        The rest of the current period is prorated by days.
+
+        * **Upgrade** – a `plan_change` invoice with a credit line and a charge line
+          is issued and collected immediately; it is returned in `invoice`.
+        * **Downgrade** – no invoice (`invoice` is `null`). The difference is kept as
+          `credit` on the subscription and deducted from the next invoice.
+        * **Different billing interval** – unused time is credited, the new plan is
+          charged in full and a new period starts today.
+        * **During a trial** – the plan is swapped, nothing is charged.
+      operationId: changeSubscriptionPlan
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Send the same key when retrying, and the change is applied only once.
+          schema: { type: string, maxLength: 100 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan_id]
+              properties:
+                plan_id: { type: integer }
+      responses:
+        '200':
+          description: The subscription after the change and the proration invoice, if any
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      subscription: { $ref: '#/components/schemas/Subscription' }
+                      invoice:
+                        allOf: [{ $ref: '#/components/schemas/Invoice' }]
+                        nullable: true
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /subscriptions/{subscription}/pause:
+    parameters:
+      - $ref: '#/components/parameters/subscriptionId'
+    post:
+      tags: [Subscriptions]
+      summary: Pause an active subscription
+      description: A paused subscription is not invoiced.
+      operationId: pauseSubscription
+      responses:
+        '200': { $ref: '#/components/responses/SubscriptionChanged' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /subscriptions/{subscription}/resume:
+    parameters:
+      - $ref: '#/components/parameters/subscriptionId'
+    post:
+      tags: [Subscriptions]
+      summary: Resume a paused subscription
+      description: Billing dates that passed during the pause are not billed retroactively; billing restarts today.
+      operationId: resumeSubscription
+      responses:
+        '200': { $ref: '#/components/responses/SubscriptionChanged' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /subscriptions/{subscription}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/subscriptionId'
+    post:
+      tags: [Subscriptions]
+      summary: Cancel a subscription
+      description: Takes effect immediately. Unpaid invoices are voided, which also stops their dunning.
+      operationId: cancelSubscription
+      responses:
+        '200': { $ref: '#/components/responses/SubscriptionChanged' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /invoices:
+    get:
+      tags: [Invoices]
+      summary: List invoices, newest first
+      operationId: listInvoices
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/perPage'
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/InvoiceStatus' }
+        - name: member_id
+          in: query
+          schema: { type: integer }
+        - name: subscription_id
+          in: query
+          schema: { type: integer }
+      responses:
+        '200':
+          description: A page of invoices (without lines)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Paginated'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Invoice' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /invoices/{invoice}:
+    parameters:
+      - $ref: '#/components/parameters/invoiceId'
+    get:
+      tags: [Invoices]
+      summary: Show an invoice with lines and payment attempts
+      operationId: showInvoice
+      responses:
+        '200':
+          description: The invoice
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Invoice' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /invoices/{invoice}/void:
+    parameters:
+      - $ref: '#/components/parameters/invoiceId'
+    post:
+      tags: [Invoices]
+      summary: Void an unpaid invoice
+      description: Allowed for `open` and `uncollectible` invoices. Stops dunning.
+      operationId: voidInvoice
+      responses:
+        '200':
+          description: The voided invoice
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Invoice' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /webhooks/gateway:
+    post:
+      tags: [Webhooks]
+      summary: Receive a payment gateway event
+      description: |
+        Authenticated by an HMAC signature instead of a token.
+
+        Header: `X-Gateway-Signature: t=<unix time>,v1=<hex HMAC-SHA256>` where the
+        signed string is `<unix time>.<raw request body>` and the key is the shared
+        webhook secret. Signatures older than five minutes are rejected.
+
+        The event is stored and acknowledged; it is applied afterwards by a queue
+        worker. An event id that was already received is acknowledged with `200`
+        and not processed again.
+      operationId: receiveGatewayEvent
+      security: []
+      parameters:
+        - name: X-Gateway-Signature
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GatewayEvent' }
+            example:
+              id: evt_01HZX3
+              type: payment.succeeded
+              occurred_at: '2026-03-01T09:02:00Z'
+              data:
+                idempotency_key: 'inv:12:attempt:1'
+                gateway_reference: fake_ch_3f9a
+                amount: 3600
+                currency: EUR
+      responses:
+        '202':
+          description: New event stored and queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookAck' }
+        '200':
+          description: Duplicate event, ignored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookAck' }
+        '401':
+          description: Missing, malformed, wrong or expired signature (`invalid_signature`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Club API token (Laravel Sanctum personal access token)
+
+  parameters:
+    page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    perPage:
+      name: per_page
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+    planId:
+      name: plan
+      in: path
+      required: true
+      schema: { type: integer }
+    memberId:
+      name: member
+      in: path
+      required: true
+      schema: { type: integer }
+    subscriptionId:
+      name: subscription
+      in: path
+      required: true
+      schema: { type: integer }
+    invoiceId:
+      name: invoice
+      in: path
+      required: true
+      schema: { type: integer }
+
+  responses:
+    Unauthenticated:
+      description: Missing or invalid API token (`unauthenticated`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Unknown id, or a record of another club (`not_found`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: A business rule refused the request (`illegal_state_transition`, `billing_rule_violation`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error:
+              code: illegal_state_transition
+              message: A subscription cannot move from "cancelled" to "paused".
+    ValidationFailed:
+      description: The request body is invalid (`validation_failed`)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error:
+              code: validation_failed
+              message: The given data was invalid.
+              details:
+                price_amount: [The price amount field must be an integer.]
+    SubscriptionChanged:
+      description: The subscription in its new state
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { $ref: '#/components/schemas/Subscription' }
+
+  schemas:
+    Currency:
+      type: string
+      enum: [EUR, USD, TRY]
+    BillingInterval:
+      type: string
+      enum: [monthly, yearly]
+    SubscriptionStatus:
+      type: string
+      enum: [trialing, active, past_due, paused, cancelled]
+    InvoiceStatus:
+      type: string
+      enum: [draft, open, paid, void, uncollectible]
+
+    Money:
+      type: object
+      required: [amount, currency, formatted]
+      properties:
+        amount:
+          type: integer
+          description: Minor units
+          example: 3600
+        currency: { $ref: '#/components/schemas/Currency' }
+        formatted: { type: string, example: 36.00 EUR }
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable, machine-readable
+              enum:
+                - unauthenticated
+                - forbidden
+                - not_found
+                - method_not_allowed
+                - validation_failed
+                - illegal_state_transition
+                - billing_rule_violation
+                - invalid_signature
+                - too_many_requests
+                - bad_request
+                - http_error
+                - server_error
+            message: { type: string }
+            details:
+              type: object
+              description: Only for `validation_failed` – field name to messages
+              additionalProperties:
+                type: array
+                items: { type: string }
+
+    Paginated:
+      type: object
+      properties:
+        links:
+          type: object
+          properties:
+            first: { type: string, nullable: true }
+            last: { type: string, nullable: true }
+            prev: { type: string, nullable: true }
+            next: { type: string, nullable: true }
+        meta:
+          type: object
+          properties:
+            current_page: { type: integer }
+            last_page: { type: integer }
+            per_page: { type: integer }
+            total: { type: integer }
+
+    Club:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        slug: { type: string }
+        currency: { $ref: '#/components/schemas/Currency' }
+        vat_rate_bps:
+          type: integer
+          description: VAT rate in basis points (2000 = 20 %)
+
+    Plan:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        price: { $ref: '#/components/schemas/Money' }
+        billing_interval: { $ref: '#/components/schemas/BillingInterval' }
+        trial_days: { type: integer }
+        is_active: { type: boolean }
+        created_at: { type: string, format: date-time }
+
+    MemberInput:
+      type: object
+      properties:
+        first_name: { type: string, maxLength: 80 }
+        last_name: { type: string, maxLength: 80 }
+        email:
+          type: string
+          format: email
+          description: Unique within the club
+        payment_method_token:
+          type: string
+          nullable: true
+          description: |
+            Opaque token of a stored payment method; write-only. With the fake gateway
+            the token decides how charges end: `pm_fake_success`, `pm_fake_card_declined`,
+            `pm_fake_insufficient_funds`, `pm_fake_timeout`.
+
+    Member:
+      type: object
+      properties:
+        id: { type: integer }
+        first_name: { type: string }
+        last_name: { type: string }
+        email: { type: string, format: email }
+        has_payment_method: { type: boolean }
+        created_at: { type: string, format: date-time }
+
+    Subscription:
+      type: object
+      properties:
+        id: { type: integer }
+        status: { $ref: '#/components/schemas/SubscriptionStatus' }
+        member_id: { type: integer }
+        plan_id: { type: integer }
+        plan: { $ref: '#/components/schemas/Plan' }
+        member:
+          allOf: [{ $ref: '#/components/schemas/Member' }]
+          description: Only on "show"
+        trial_ends_at: { type: string, format: date, nullable: true }
+        current_period_start: { type: string, format: date, nullable: true }
+        current_period_end:
+          type: string
+          format: date
+          nullable: true
+          description: Exclusive – the first day of the next period
+        next_billing_at: { type: string, format: date, nullable: true }
+        credit:
+          allOf: [{ $ref: '#/components/schemas/Money' }]
+          description: Net credit that will be deducted from the next invoice
+        paused_at: { type: string, format: date-time, nullable: true }
+        cancelled_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+
+    InvoiceLine:
+      type: object
+      properties:
+        id: { type: integer }
+        type:
+          type: string
+          enum: [subscription, proration_credit, proration_charge, credit, tax]
+        description: { type: string }
+        amount:
+          type: integer
+          description: Minor units in the invoice currency; credits are negative
+        plan_id: { type: integer, nullable: true }
+        period_start: { type: string, format: date, nullable: true }
+        period_end: { type: string, format: date, nullable: true }
+
+    PaymentAttempt:
+      type: object
+      properties:
+        attempt_number:
+          type: integer
+          description: 1 is the first charge, 2 and up are dunning retries
+        status:
+          type: string
+          enum: [pending, succeeded, failed]
+        failure_code:
+          type: string
+          nullable: true
+          enum: [card_declined, insufficient_funds, timeout]
+        attempted_at: { type: string, format: date-time }
+
+    Payment:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [pending, succeeded, failed]
+        amount: { $ref: '#/components/schemas/Money' }
+        paid_at: { type: string, format: date-time, nullable: true }
+        attempts:
+          type: array
+          items: { $ref: '#/components/schemas/PaymentAttempt' }
+
+    Invoice:
+      type: object
+      properties:
+        id: { type: integer }
+        number:
+          type: string
+          description: Sequential per club
+          example: INV-000042
+        status: { $ref: '#/components/schemas/InvoiceStatus' }
+        billing_reason:
+          type: string
+          enum: [subscription_cycle, plan_change]
+        member_id: { type: integer }
+        subscription_id: { type: integer }
+        currency: { $ref: '#/components/schemas/Currency' }
+        subtotal: { $ref: '#/components/schemas/Money' }
+        tax: { $ref: '#/components/schemas/Money' }
+        total: { $ref: '#/components/schemas/Money' }
+        tax_rate_bps: { type: integer }
+        period_start: { type: string, format: date }
+        period_end: { type: string, format: date }
+        due_date: { type: string, format: date }
+        attempt_count: { type: integer }
+        next_attempt_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When dunning retries next; null if no retry is pending
+        paid_at: { type: string, format: date-time, nullable: true }
+        voided_at: { type: string, format: date-time, nullable: true }
+        lines:
+          type: array
+          description: Only on "show", "void" and "change-plan". VAT is its own line of type `tax`.
+          items: { $ref: '#/components/schemas/InvoiceLine' }
+        payment:
+          allOf: [{ $ref: '#/components/schemas/Payment' }]
+          description: Only on "show"; absent until the first payment attempt
+        created_at: { type: string, format: date-time }
+
+    GatewayEvent:
+      type: object
+      required: [id, type, occurred_at, data]
+      properties:
+        id:
+          type: string
+          description: The gateway's event id; used to ignore duplicates
+        type:
+          type: string
+          description: '`payment.succeeded` and `payment.failed` are applied; other types are stored and ignored'
+        occurred_at: { type: string, format: date-time }
+        data:
+          type: object
+          properties:
+            idempotency_key:
+              type: string
+              description: The key we sent with the charge (`inv:<invoice id>:attempt:<n>`)
+            gateway_reference: { type: string }
+            amount: { type: integer }
+            currency: { $ref: '#/components/schemas/Currency' }
+            failure_code:
+              type: string
+              nullable: true
+              enum: [card_declined, insufficient_funds, timeout]
+
+    WebhookAck:
+      type: object
+      properties:
+        received: { type: boolean }
+        duplicate: { type: boolean }
